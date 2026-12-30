@@ -208,7 +208,7 @@ local gui = make("ScreenGui", Players.LocalPlayer:WaitForChild("PlayerGui"),
 
 local function glass(obj, radius)
 	make("UICorner", obj, {CornerRadius = radius})
-	make("UIStroke", obj, {Color = Color3.new(1, 1, 1), Transparency = 0.55, Thickness = 1,
+	make("UIStroke", obj, {Color = Color3.new(1, 1, 1), Transparency = 0.78, Thickness = 1,
 		ApplyStrokeMode = Enum.ApplyStrokeMode.Border})
 end
 local function sheen(obj)
@@ -218,24 +218,23 @@ end
 local function button(parent, text, props)
 	local b = make("TextButton", parent, {Text = text, Font = Enum.Font.GothamMedium,
 		TextSize = 13, TextColor3 = Color3.new(1, 1, 1),
-		BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 0.82})
+		BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 0.9})
 	for k, v in pairs(props or {}) do b[k] = v end
 	glass(b, UDim.new(0, 10))
 	return b
 end
 
-local open = button(gui, "☀ Sky", {Position = UDim2.fromOffset(10, 10), Size = UDim2.fromOffset(70, 34)})
+local open = button(gui, "Shader", {Position = UDim2.fromOffset(10, 10), Size = UDim2.fromOffset(70, 34)})
 local panel = make("ScrollingFrame", gui, {AnchorPoint = Vector2.new(0.5, 0.5),
-	Position = UDim2.fromScale(0.5, 0.45), Size = UDim2.fromOffset(320, 250), Visible = false,
-	BackgroundColor3 = rgb(60, 75, 115), BackgroundTransparency = 0.45, BorderSizePixel = 0,
+	Position = UDim2.new(0.5, 50, 0.52, 0), Size = UDim2.fromOffset(320, 260), Visible = false,
+	BackgroundColor3 = rgb(14, 17, 28), BackgroundTransparency = 0.3, BorderSizePixel = 0,
 	ScrollBarThickness = 4, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y})
 glass(panel, UDim.new(0, 18))
-sheen(panel)
 make("UIPadding", panel, {PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8)})
 make("UIListLayout", panel, {Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder,
 	HorizontalAlignment = Enum.HorizontalAlignment.Center})
 local hint = make("TextLabel", gui, {AnchorPoint = Vector2.new(0.5, 0), Visible = false,
-	Position = UDim2.new(0.5, 0, 0.45, 128), Size = UDim2.fromOffset(120, 20),
+	Position = UDim2.new(0.5, 50, 0.52, 134), Size = UDim2.fromOffset(120, 20),
 	BackgroundTransparency = 1, Text = "▲ swipe ▼", Font = Enum.Font.GothamBold,
 	TextSize = 13, TextColor3 = Color3.new(1, 1, 1), TextStrokeTransparency = 0.5})
 open.Activated:Connect(function()
@@ -383,7 +382,10 @@ end
 local RADIUS = {wet = 1900, snow = 1200}
 local wetParts, wetCenter = {}, nil
 
+local greened = {} -- greenery restyled by High Graphics -> original look
+
 local function isFloor(part)
+	if greened[part] then return false end
 	if not part:IsA("BasePart") or part:IsA("Terrain") then return false end
 	if not part.CanCollide or part.Transparency > 0.5 or part.CFrame.UpVector.Y < 0.95 then return false end
 	local size = part.Size
@@ -502,8 +504,37 @@ end)
 
 local highGraphics, softness = false, Lighting.ShadowSoftness
 local graphics = button(panel, "High Graphics: OFF", {LayoutOrder = 14, Size = UDim2.fromOffset(300, 34)})
+-- shadow extras: remember the map's own settings so OFF puts them back
+local baseAmbient, baseShadows = Lighting.Ambient, Lighting.GlobalShadows
+local forcedShadows, baseTechnology = {}, nil
+
+local function setShadowExtras(on)
+	if on then
+		for _, part in ipairs(workspace:GetDescendants()) do
+			if part:IsA("BasePart") and not part:IsA("Terrain")
+				and part.Transparency < 0.5 and not part.CastShadow then
+				part.CastShadow = true
+				table.insert(forcedShadows, part)
+			end
+		end
+		-- "Future" lighting has the sharpest shadows; only some executors allow this
+		pcall(function()
+			baseTechnology = gethiddenproperty(Lighting, "Technology")
+			sethiddenproperty(Lighting, "Technology", Enum.Technology.Future)
+		end)
+	else
+		for _, part in ipairs(forcedShadows) do part.CastShadow = false end
+		table.clear(forcedShadows)
+		Lighting.Ambient, Lighting.GlobalShadows = baseAmbient, baseShadows
+		if baseTechnology then
+			pcall(sethiddenproperty, Lighting, "Technology", baseTechnology)
+		end
+	end
+end
+
 graphics.Activated:Connect(function()
 	highGraphics = not highGraphics
+	setShadowExtras(highGraphics)
 	graphics.Text = highGraphics and "High Graphics: ON" or "High Graphics: OFF"
 	graphics.BackgroundColor3 = highGraphics and rgb(90, 140, 255) or Color3.new(1, 1, 1)
 end)
@@ -577,6 +608,828 @@ UIS.InputEnded:Connect(function(input)
 	end
 end)
 
+-- SHADER tab: presets, sliders, screen effects and saved settings
+local HttpService = game:GetService("HttpService")
+local SAVE_FILE = "shader_settings.json"
+local SHADER = {contrast = 0, saturation = 0, warmth = 0, bloom = 0, rays = 0, dof = 0, vignette = 0}
+local sliders = {}
+
+local dof = make("DepthOfFieldEffect", Lighting, {Name = "ShaderDepth", FocusDistance = 25,
+	InFocusRadius = 40, NearIntensity = 0, FarIntensity = 0, Enabled = false})
+
+-- vignette and movie bars
+local screen = make("ScreenGui", Players.LocalPlayer:WaitForChild("PlayerGui"),
+	{Name = "ShaderScreen", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = -1})
+pcall(function()
+	screen.ScreenInsets = Enum.ScreenInsets.None
+	screen.ClipToDeviceSafeArea = false
+end)
+local shades = {}
+local themeVignette = 0
+for _, side in ipairs({
+	{Vector2.new(0, 0), UDim2.fromScale(0, 0), UDim2.fromScale(1, 0.3), 90},
+	{Vector2.new(0, 1), UDim2.fromScale(0, 1), UDim2.fromScale(1, 0.3), 270},
+	{Vector2.new(0, 0), UDim2.fromScale(0, 0), UDim2.fromScale(0.22, 1), 0},
+	{Vector2.new(1, 0), UDim2.fromScale(1, 0), UDim2.fromScale(0.22, 1), 180},
+}) do
+	local frame = make("Frame", screen, {AnchorPoint = side[1], Position = side[2], Size = side[3],
+		BackgroundColor3 = Color3.new(0, 0, 0), BorderSizePixel = 0, Visible = false})
+	make("UIGradient", frame, {Rotation = side[4], Transparency = NumberSequence.new(0, 1)})
+	table.insert(shades, frame)
+end
+local bars = {}
+for _, edge in ipairs({0, 1}) do
+	table.insert(bars, make("Frame", screen, {AnchorPoint = Vector2.new(0, edge),
+		Position = UDim2.fromScale(0, edge), Size = UDim2.fromScale(1, 0.1),
+		BackgroundColor3 = Color3.new(0, 0, 0), BorderSizePixel = 0, Visible = false}))
+end
+
+local function applyVignette()
+	for _, frame in ipairs(shades) do
+		local amount = math.max(SHADER.vignette, themeVignette)
+		frame.Visible = amount > 0
+		frame.BackgroundTransparency = 1 - amount
+	end
+end
+
+local order = 20
+local function nextOrder()
+	order += 1
+	return order
+end
+local function title(text)
+	make("TextLabel", panel, {LayoutOrder = nextOrder(), Size = UDim2.fromOffset(300, 22),
+		BackgroundTransparency = 1, Text = text, Font = Enum.Font.GothamBold, TextSize = 14,
+		TextColor3 = Color3.new(1, 1, 1)})
+end
+
+local sliding
+local function slider(key, label, low, high)
+	local bar = button(panel, "", {LayoutOrder = nextOrder(), Size = UDim2.fromOffset(300, 32),
+		AutoButtonColor = false})
+	local fill = make("Frame", bar, {BackgroundColor3 = rgb(90, 140, 255),
+		BackgroundTransparency = 0.35, BorderSizePixel = 0})
+	make("UICorner", fill, {CornerRadius = UDim.new(0, 10)})
+	local text = make("TextLabel", bar, {BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1),
+		ZIndex = 2, Font = Enum.Font.GothamMedium, TextSize = 13, TextColor3 = Color3.new(1, 1, 1)})
+	local function show(value)
+		SHADER[key] = math.clamp(value, low, high)
+		fill.Size = UDim2.fromScale((SHADER[key] - low) / (high - low), 1)
+		text.Text = string.format("%s  %.2f", label, SHADER[key])
+		if key == "vignette" then applyVignette() end
+	end
+	local function drag(screenX)
+		local alpha = math.clamp((screenX - bar.AbsolutePosition.X) / bar.AbsoluteSize.X, 0, 1)
+		show(low + alpha * (high - low))
+	end
+	bar.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.Touch
+			or input.UserInputType == Enum.UserInputType.MouseButton1 then
+			sliding = {input = input, drag = drag}
+			panel.ScrollingEnabled = false
+			drag(input.Position.X)
+		end
+	end)
+	sliders[key] = show
+	show(0)
+end
+UIS.InputChanged:Connect(function(input)
+	if not sliding then return end
+	local mouse = sliding.input.UserInputType == Enum.UserInputType.MouseButton1
+		and input.UserInputType == Enum.UserInputType.MouseMovement
+	if input == sliding.input or mouse then sliding.drag(input.Position.X) end
+end)
+UIS.InputEnded:Connect(function(input)
+	if sliding and input == sliding.input then
+		sliding = nil
+		panel.ScrollingEnabled = true
+	end
+end)
+
+-- contrast, saturation, warmth, bloom, rays, depth, vignette
+local presets = {
+	{"Off", 0, 0, 0, 0, 0, 0, 0},
+	{"Realistic", 0.08, 0.05, 0.1, 0.15, 0.06, 0.08, 0.2},
+	{"Cinematic", 0.2, -0.1, 0.15, 0.3, 0.08, 0.2, 0.5},
+	{"Golden Hour", 0.12, 0.18, 0.7, 0.5, 0.2, 0.05, 0.3},
+	{"Cold Night", 0.15, -0.15, -0.7, 0.35, 0, 0.1, 0.45},
+	{"Vivid", 0.18, 0.45, 0.05, 0.3, 0.1, 0, 0.1},
+	{"Dreamy", -0.08, 0.1, 0.25, 1.1, 0.15, 0.3, 0.25},
+	{"Horror", 0.3, -0.6, -0.25, 0, 0, 0.15, 0.8},
+}
+local keys = {"contrast", "saturation", "warmth", "bloom", "rays", "dof", "vignette"}
+
+title("PRESETS")
+local grid = make("Frame", panel, {LayoutOrder = nextOrder(), BackgroundTransparency = 1,
+	Size = UDim2.fromOffset(300, math.ceil(#presets / 3) * 38)})
+make("UIGridLayout", grid, {CellSize = UDim2.fromOffset(96, 32),
+	CellPadding = UDim2.fromOffset(6, 6), SortOrder = Enum.SortOrder.LayoutOrder})
+local presetButtons = {}
+for i, preset in ipairs(presets) do
+	presetButtons[i] = button(grid, preset[1], {LayoutOrder = i})
+end
+
+title("FINE TUNE")
+slider("contrast", "Contrast", -0.3, 0.5)
+slider("saturation", "Saturation", -1, 1)
+slider("warmth", "Warmth", -1, 1)
+slider("bloom", "Glow", 0, 2)
+slider("rays", "Sun Rays", 0, 0.4)
+slider("dof", "Background Blur", 0, 1)
+slider("vignette", "Vignette", 0, 1)
+
+for i, preset in ipairs(presets) do
+	presetButtons[i].Activated:Connect(function()
+		for index, key in ipairs(keys) do sliders[key](preset[index + 1]) end
+		for j, other in ipairs(presetButtons) do
+			other.BackgroundColor3 = j == i and rgb(90, 140, 255) or Color3.new(1, 1, 1)
+		end
+	end)
+end
+
+local barsButton = button(panel, "Movie Bars: OFF", {LayoutOrder = nextOrder(), Size = UDim2.fromOffset(300, 34)})
+barsButton.Activated:Connect(function()
+	local on = not bars[1].Visible
+	for _, frame in ipairs(bars) do frame.Visible = on end
+	barsButton.Text = on and "Movie Bars: ON" or "Movie Bars: OFF"
+end)
+
+local saveButton = button(panel, "Save Shader Settings", {LayoutOrder = nextOrder(), Size = UDim2.fromOffset(300, 34)})
+saveButton.Activated:Connect(function()
+	local ok = writefile and pcall(writefile, SAVE_FILE, HttpService:JSONEncode(SHADER))
+	saveButton.Text = ok and "Saved" or "Your executor cannot save files"
+	task.delay(2, function() saveButton.Text = "Save Shader Settings" end)
+end)
+
+if isfile and readfile and isfile(SAVE_FILE) then
+	local ok, saved = pcall(function() return HttpService:JSONDecode(readfile(SAVE_FILE)) end)
+	if ok and type(saved) == "table" then
+		for _, key in ipairs(keys) do
+			if type(saved[key]) == "number" then sliders[key](saved[key]) end
+		end
+	end
+end
+
+local cloudCover -- set by the custom clouds
+local RunService = game:GetService("RunService")
+-- CUSTOM CLOUDS: shaped from smoke beams and balls that follow the camera
+do
+	local types = {{"Auto"}, {"Off"}, {"Cumulus"}, {"Storm Tower"}, {"Cirrus"}, {"Fish Scale"},
+		{"Halo"}, {"Stratus"}, {"Stratocumulus"}, {"Altostratus"}, {"Mammatus"}, {"Sun Rays"},
+		{"Storm Front"}, {"Night Shine"}}
+	local auto = {Clear = "Cumulus", Cloudy = "Stratocumulus", Overcast = "Altostratus",
+		Drizzly = "Stratus", Showery = "Stratocumulus", Rainy = "Stratocumulus",
+		["Heavy Rain"] = "Storm Front", Storm = "Mammatus", Thunderstorm = "Storm Tower",
+		Snowy = "Altostratus", Sleet = "Stratus", ["Snow Storm"] = "Altostratus",
+		Blizzard = "Altostratus", Rainbow = "Cumulus", Autumn = "Cirrus"}
+	-- Roblox's own cloud cover behind each shape
+	local cover = {Cumulus = 0.2, ["Storm Tower"] = 0.5, Cirrus = 0, ["Fish Scale"] = 0, Halo = 0.15,
+		Stratus = 0.55, Stratocumulus = 0.6, Altostratus = 0.8, Mammatus = 0.75, ["Sun Rays"] = 0.7,
+		["Storm Front"] = 0.85, ["Night Shine"] = 0}
+	pick.cloud = types[1]
+	section(16, "CLOUDS", "cloud", types)
+
+	local anchor, halo, balls, shown = nil, nil, {}, nil
+	local bolts = {}
+	local R = Random.new(7)
+	local function r(a, b) return R:NextNumber(a, b) end
+
+	local function hidden()
+		local part = make("Part", nil, {Anchored = true, CanCollide = false, CanQuery = false,
+			CanTouch = false, Transparency = 1, Size = Vector3.one})
+		part.Parent = workspace
+		return part
+	end
+
+	local SCALE = 0.55 -- closer clouds look the same size but are not lost in haze
+	local function streak(parent, from, to, width, color3, alpha, curve, glow)
+		from, to, width = from * SCALE, to * SCALE, width * SCALE
+		curve, alpha = curve and curve * SCALE, alpha * 0.7
+		local a = make("Attachment", parent, {Position = from})
+		local b = make("Attachment", parent, {Position = to})
+		return make("Beam", parent, {Attachment0 = a, Attachment1 = b, Width0 = width, Width1 = width,
+			Texture = "rbxasset://textures/particles/smoke_main.dds", TextureMode = Enum.TextureMode.Stretch,
+			TextureLength = 1, TextureSpeed = 0, FaceCamera = true, Segments = curve and 12 or 2,
+			CurveSize0 = curve or 0, CurveSize1 = -(curve or 0), Color = ColorSequence.new(color3),
+			LightInfluence = 0, LightEmission = glow or 0,
+			Transparency = NumberSequence.new({NumberSequenceKeypoint.new(0, 1),
+				NumberSequenceKeypoint.new(0.3, alpha), NumberSequenceKeypoint.new(0.7, alpha),
+				NumberSequenceKeypoint.new(1, 1)})})
+	end
+
+	local function puff(pos, width, color3, alpha, height, neon)
+		local part = make("Part", nil, {Anchored = true, CanCollide = false, CanQuery = false,
+			CanTouch = false, CastShadow = false, Color = color3,
+			Material = neon and Enum.Material.Neon or Enum.Material.SmoothPlastic,
+			Transparency = math.clamp(alpha, 0.05, 0.9),
+			Size = Vector3.new(width, (height or width * 0.65) * 0.7, width * 0.8) * SCALE})
+		make("SpecialMesh", part, {MeshType = Enum.MeshType.Sphere})
+		part.Parent = workspace
+		table.insert(balls, {part = part, offset = pos * SCALE})
+	end
+
+	local function around(low, high, y)
+		local angle, radius = r(0, math.pi * 2), math.sqrt(r((low / high) ^ 2, 1)) * high
+		return Vector3.new(math.cos(angle) * radius, y, math.sin(angle) * radius)
+	end
+
+	local function build(name, phase)
+		if anchor then anchor:Destroy() end
+		if halo then halo:Destroy() halo = nil end
+		for _, ball in ipairs(balls) do ball.part:Destroy() end
+		table.clear(balls)
+		table.clear(bolts)
+		anchor = nil
+		if not name then return end
+		anchor = hidden()
+
+		local sunset, night = phase == "sunset", phase == "night"
+		local white = night and rgb(70, 82, 118) or sunset and rgb(255, 172, 122) or rgb(255, 255, 255)
+		local shade = night and rgb(40, 48, 76) or sunset and rgb(150, 92, 132) or rgb(176, 188, 208)
+		local dark = night and rgb(22, 28, 48) or sunset and rgb(108, 70, 108) or rgb(96, 110, 134)
+
+		if name == "Cumulus" then
+			for _ = 1, 14 do
+				local middle = around(260, 800, r(240, 320))
+				for _ = 1, 6 do -- glowing gold underside at sunset
+					puff(middle + Vector3.new(r(-80, 80), 0, r(-80, 80)), r(80, 120),
+						sunset and rgb(255, 164, 62) or shade, sunset and 0.25 or 0.15, nil, sunset)
+				end
+				for _ = 1, 9 do
+					puff(middle + Vector3.new(r(-60, 60), r(22, 80), r(-60, 60)), r(70, 120),
+						sunset and rgb(82, 72, 98) or white, 0.08)
+				end
+			end
+		elseif name == "Storm Tower" then
+			local middle = Vector3.new(0, 0, -720)
+			for _ = 1, 110 do
+				local h = r(0, 1)
+				local spread = h > 0.8 and 300 or 90 + h * 70
+				local y = 150 + h * 420
+				puff(middle + Vector3.new(r(-spread, spread), y, r(-90, 90)), r(120, 190),
+					h < 0.25 and dark or h < 0.55 and shade or white, 0.12)
+			end
+			for i = -3, 3 do
+				local x = i * 38 + r(-15, 15)
+				streak(anchor, middle + Vector3.new(x, 160, 0), middle + Vector3.new(x - 25, 0, 0), 60, dark, 0.55)
+			end
+			local from = middle + Vector3.new(30, 170, 40)
+			for _ = 1, 5 do
+				local to = from + Vector3.new(r(-35, 35), -34, 0)
+				local bolt = streak(anchor, from, to, 14, rgb(230, 235, 255), 0, nil, 1)
+				bolt.Enabled = false
+				table.insert(bolts, bolt)
+				from = to
+			end
+		elseif name == "Cirrus" or name == "Night Shine" then
+			local glowing = name == "Night Shine"
+			for _ = 1, 22 do
+				local start = around(100, 750, r(380, 470))
+				for i = 0, 3 do -- feathers
+					local from = start + Vector3.new(i * 22, i * 4, i * 16)
+					streak(anchor, from, from + Vector3.new(r(170, 280), r(10, 50), r(-110, -40)), r(16, 40),
+						glowing and rgb(150, 205, 255) or white, glowing and 0.35 or 0.45, r(40, 110),
+						glowing and 1 or 0.2)
+				end
+			end
+		elseif name == "Fish Scale" then
+			for x = -9, 9 do
+				for z = -9, 9 do
+					if r(0, 1) > 0.12 then
+						puff(Vector3.new(x * 58 + r(-10, 10), 400, z * 58 + r(-10, 10)), r(34, 52), white, 0.25, 26)
+					end
+				end
+			end
+		elseif name == "Halo" then
+			for _ = 1, 30 do puff(around(0, 750, r(430, 470)), r(260, 380), white, 0.88, 80) end
+			halo = hidden()
+			for _, ring in ipairs({{196, rgb(255, 170, 130)}, {205, rgb(255, 245, 210)}, {214, rgb(150, 190, 255)}}) do
+				for i = 1, 40 do
+					local a, b = (i - 1) / 40 * math.pi * 2, (i + 0.4) / 40 * math.pi * 2
+					streak(halo, Vector3.new(math.cos(a), math.sin(a), 0) * ring[1] + Vector3.new(0, 0, -500),
+						Vector3.new(math.cos(b), math.sin(b), 0) * ring[1] + Vector3.new(0, 0, -500),
+						9, ring[2], 0.45, nil, 1)
+				end
+			end
+		elseif name == "Stratus" then
+			for _ = 1, 60 do
+				local from = around(0, 800, r(300, 370))
+				streak(anchor, from, from + Vector3.new(r(320, 520), 0, r(-20, 20)), r(35, 80),
+					r(0, 1) > 0.5 and white or shade, 0.45)
+			end
+		elseif name == "Stratocumulus" or name == "Altostratus" then
+			local soft = name == "Altostratus"
+			for _ = 1, soft and 60 or 110 do
+				local pos = around(0, 800, r(330, 370))
+				puff(pos, soft and r(300, 420) or r(120, 200), soft and shade or (r(0, 1) > 0.5 and white or dark),
+					soft and 0.7 or 0.2, soft and 110 or 70)
+			end
+		elseif name == "Mammatus" then
+			local lows = sunset and {rgb(255, 140, 80), rgb(255, 112, 92), rgb(232, 130, 122)}
+				or {dark, shade, dark:Lerp(shade, 0.5)}
+			for x = -6, 6 do
+				for z = -6, 6 do
+					local size = r(48, 96)
+					local offset = Vector3.new(x * 70 + r(-22, 22), 400 + r(-12, 12), z * 70 + r(-22, 22))
+					local part = make("Part", nil, {Shape = Enum.PartType.Ball, Anchored = true,
+						CanCollide = false, CanQuery = false, CanTouch = false, CastShadow = false,
+						Material = sunset and Enum.Material.Neon or Enum.Material.SmoothPlastic,
+						Color = lows[R:NextInteger(1, 3)], Transparency = sunset and 0.25 or 0,
+						Size = Vector3.one * size * SCALE})
+					part.Parent = workspace
+					table.insert(balls, {part = part, offset = offset * SCALE})
+				end
+			end
+			for _ = 1, 55 do puff(around(0, 650, r(430, 450)), r(220, 320), sunset and rgb(128, 84, 140) or shade, 0.25, 90) end
+		elseif name == "Sun Rays" then
+			for _ = 1, 100 do
+				local pos = around(0, 800, r(340, 390))
+				if (pos - Vector3.new(0, pos.Y, -500)).Magnitude > 170 then puff(pos, r(160, 240), dark, 0.15, 80) end
+			end
+			for _ = 1, 14 do
+				local top = Vector3.new(r(-90, 90), 370, -500 + r(-60, 60))
+				streak(anchor, top, top + Vector3.new(top.X * 2 + r(-90, 90), -390, r(-40, 90)),
+					r(20, 60), rgb(235, 240, 250), 0.8, nil, 1)
+			end
+		elseif name == "Storm Front" then
+			local deep, mid = rgb(32, 52, 92), rgb(68, 96, 142)
+			for _ = 1, 130 do
+				local pos = around(0, 800, 0)
+				local far = pos.Magnitude / 800
+				puff(pos + Vector3.new(0, 390 - far * 190 + r(-25, 25), 0), r(150, 240), far > 0.55 and deep or mid, 0.1, 100)
+			end
+			for i = 1, 60 do -- rosy rain curtains on the horizon
+				local a = i / 60 * math.pi * 2
+				local top = Vector3.new(math.cos(a) * 760, 170, math.sin(a) * 760)
+				streak(anchor, top, top - Vector3.new(r(-30, 30), 180, 0), r(45, 90), rgb(214, 132, 176), 0.6, nil, 0.5)
+			end
+		end
+	end
+
+	local nextBolt = 0
+	RunService.RenderStepped:Connect(function()
+		if not anchor then return end
+		local camera = workspace.CurrentCamera.CFrame.Position
+		anchor.CFrame = CFrame.new(camera)
+		if #balls > 0 then
+			local parts, frames = {}, {}
+			for i, ball in ipairs(balls) do
+				parts[i], frames[i] = ball.part, CFrame.new(camera + ball.offset)
+			end
+			workspace:BulkMoveTo(parts, frames, Enum.BulkMoveMode.FireCFrameChanged)
+		end
+		if halo then
+			local sun = Lighting:GetSunDirection()
+			halo.CFrame = CFrame.lookAt(camera, camera + sun)
+		end
+		if #bolts > 0 and os.clock() > nextBolt then
+			for _, bolt in ipairs(bolts) do bolt.Enabled = true end
+			local flashing = table.clone(bolts)
+			task.delay(0.18, function()
+				for _, bolt in ipairs(flashing) do bolt.Enabled = false end
+			end)
+			nextBolt = os.clock() + R:NextNumber(3, 8)
+		end
+	end)
+
+	task.spawn(function()
+		while true do
+			local name = pick.cloud[1]
+			if name == "Auto" then name = auto[pick.weather[1]] end
+			if name == "Off" then name = nil end
+			local hour = pick.time[2] or (workspace:GetServerTimeNow() / (DAY_MINUTES * 60) * 24) % 24
+			local phase = (hour < 5 or hour > 19.5) and "night"
+				or (hour <= 7.5 or hour >= 16.5) and "sunset" or "day"
+			local key = name and (name .. phase) or "none"
+			if key ~= shown then
+				shown = key
+				local ok, problem = pcall(build, name, phase)
+				if ok then
+					print("Clouds built:", name or "none", "parts:", #balls)
+				else
+					warn("Cloud error:", problem)
+				end
+				cloudCover = name and cover[name]
+			end
+			task.wait(0.5)
+		end
+	end)
+end
+
+-- SCREEN EFFECTS: theme extras, film grain, sun glare and sun reflection
+local finishTheme
+do
+	local white = Color3.new(1, 1, 1)
+	local veil = make("Frame", screen, {Size = UDim2.fromScale(1, 1), BorderSizePixel = 0,
+		BackgroundColor3 = rgb(160, 156, 170), BackgroundTransparency = 1})
+	local grain, scratches, flare = {}, {}, {}
+	for i = 1, 90 do
+		grain[i] = make("Frame", screen, {Size = UDim2.fromOffset(2, 2), BorderSizePixel = 0,
+			BackgroundTransparency = 0.6, Visible = false})
+	end
+	for i = 1, 3 do
+		scratches[i] = make("Frame", screen, {Size = UDim2.new(0, 1, 1, 0), BorderSizePixel = 0,
+			BackgroundColor3 = white, BackgroundTransparency = 0.75, Visible = false})
+	end
+
+	-- lens glare: soft glow, thin spikes and small colored ghosts
+	local function dot(along, width, height, color3, alpha)
+		local frame = make("Frame", screen, {AnchorPoint = Vector2.new(0.5, 0.5), BorderSizePixel = 0,
+			Size = UDim2.fromOffset(width, height), BackgroundColor3 = color3,
+			BackgroundTransparency = alpha, Visible = false})
+		make("UICorner", frame, {CornerRadius = UDim.new(1, 0)})
+		table.insert(flare, {frame = frame, along = along})
+	end
+	for i = 1, 12 do -- many faint layers fade out smoothly instead of one hard circle
+		local size = 14 + i * i * 1.3
+		dot(0, size, size, rgb(255, 238, 205), 0.93)
+	end
+	dot(0, 22, 22, rgb(255, 255, 245), 0)
+	dot(0.6, 12, 14, rgb(120, 190, 255), 0.55)
+	dot(1.05, 24, 18, rgb(90, 220, 210), 0.82)
+	dot(1.5, 54, 22, rgb(90, 220, 200), 0.86)
+
+	local function spoke(angle, length, width, alpha, lowOnly)
+		local frame = make("Frame", screen, {AnchorPoint = Vector2.new(0.5, 0.5), BorderSizePixel = 0,
+			Size = UDim2.fromOffset(length, width), Rotation = angle,
+			BackgroundColor3 = lowOnly and rgb(255, 196, 92) or rgb(255, 244, 220), Visible = false})
+		make("UIGradient", frame, {Transparency = NumberSequence.new({NumberSequenceKeypoint.new(0, 1),
+			NumberSequenceKeypoint.new(0.5, alpha), NumberSequenceKeypoint.new(1, 1)})})
+		table.insert(flare, {frame = frame, along = 0, lowOnly = lowOnly})
+	end
+	spoke(32, 760, 2, 0.15)
+	spoke(8, 460, 1, 0.4)
+	for i = 0, 11 do spoke(i * 15 + 4, 120 + (i * 53) % 130, 1, 0.3) end
+	for i = 0, 8 do spoke(i * 20 + 11, 520 + (i * 97) % 300, 14 + (i * 7) % 22, 0.84, true) end
+
+	local glints = make("Folder", workspace, {Name = "SunReflection"})
+	local strip = {}
+	for i = 1, 110 do
+		strip[i] = make("Part", nil, {Anchored = true, CanCollide = false, CanQuery = false,
+			CanTouch = false, CastShadow = false, Material = Enum.Material.Neon, Transparency = 1,
+			Color = rgb(255, 208, 140), Size = Vector3.new(1, 0.05, 1)})
+		strip[i].Parent = glints
+	end
+
+	local glareOn, reflectOn = true, true
+	local function toggle(order, label, apply)
+		local state = true
+		local b = button(panel, label .. ": ON", {LayoutOrder = order, Size = UDim2.fromOffset(300, 34),
+			BackgroundColor3 = rgb(90, 140, 255)})
+		b.Activated:Connect(function()
+			state = not state
+			apply(state)
+			b.Text = label .. (state and ": ON" or ": OFF")
+			b.BackgroundColor3 = state and rgb(90, 140, 255) or white
+		end)
+	end
+	toggle(18, "Sun Glare", function(on) glareOn = on end)
+	toggle(19, "Sun Reflection", function(on) reflectOn = on end)
+
+	local function sunUp()
+		local sun = Lighting:GetSunDirection()
+		local wet = pick.weather[5] ~= nil or pick.weather[1] == "Overcast"
+		return sun, highGraphics and sun.Y > 0.02 and not wet
+	end
+
+	RunService.RenderStepped:Connect(function()
+		local camera = workspace.CurrentCamera
+		local sun, lit = sunUp()
+		local origin = camera.CFrame.Position
+		local point, onScreen = camera:WorldToViewportPoint(origin + sun * 1000)
+		local show = glareOn and lit and onScreen
+		if show then
+			local params = RaycastParams.new()
+			params.FilterType = Enum.RaycastFilterType.Exclude
+			params.FilterDescendantsInstances = {Players.LocalPlayer.Character, glints}
+			show = workspace:Raycast(origin, sun * 1000, params) == nil
+		end
+		local spot = Vector2.new(point.X, point.Y)
+		local middle = camera.ViewportSize / 2
+		for _, item in ipairs(flare) do
+			item.frame.Visible = show and (not item.lowOnly or sun.Y < 0.35)
+			local at = spot:Lerp(middle, item.along)
+			item.frame.Position = UDim2.fromOffset(at.X, at.Y)
+		end
+	end)
+
+	task.spawn(function()
+		while true do
+			local sun, lit = sunUp()
+			local character = Players.LocalPlayer.Character
+			local root = character and character:FindFirstChild("HumanoidRootPart")
+			local ahead = Vector3.new(sun.X, 0, sun.Z)
+			local on = reflectOn and lit and sun.Y < 0.75 and root and groundParams and ahead.Magnitude > 0.1
+			if on then ahead = ahead.Unit end
+			for i, part in ipairs(strip) do
+				local y
+				if on then
+					local distance = 4 + i * 1.6
+					local x = root.Position.X + ahead.X * distance
+					local z = root.Position.Z + ahead.Z * distance
+					y = probe(x, z, root.Position.Y + 8, 60, groundParams)
+					if y then
+						part.Size = Vector3.new(0.5 + math.random() * (1.5 + i * 0.07), 0.05, 0.3)
+						local side = Vector3.new(-ahead.Z, 0, ahead.X) * (math.random(-100, 100) / 100) * (0.5 + i * 0.03)
+						local spot = Vector3.new(x, y + 0.07, z) + side
+						part.CFrame = CFrame.lookAt(spot, spot + ahead)
+					end
+				end
+				part.Transparency = y and 0.45 + math.random() * 0.45 or 1
+			end
+			task.wait(0.12)
+		end
+	end)
+
+	-- blowing dust for Wasteland
+	local dustPart = make("Part", nil, {Anchored = true, CanCollide = false, CanQuery = false,
+		CanTouch = false, Transparency = 1, Size = Vector3.new(90, 20, 90)})
+	local dust = make("ParticleEmitter", dustPart, {Rate = 0, Color = ColorSequence.new(rgb(176, 138, 90)),
+		Size = NumberSequence.new(0.5, 2), Transparency = NumberSequence.new(0.7, 1),
+		Lifetime = NumberRange.new(3, 5), Speed = NumberRange.new(1, 3),
+		Acceleration = Vector3.new(9, 0, 3), SpreadAngle = Vector2.new(180, 180)})
+	dustPart.Parent = workspace
+
+	local muted = {} -- the game's own color filters, paused while Noir is on
+	local nextGrain = 0
+
+	-- runs last every tick, so the theme wins over weather, sliders and High Graphics
+	finishTheme = function(name, sunRays)
+		local noir, gothic, old = name == "Noir", name == "Gothic", name == "Anemoia"
+		local waste = name == "Wasteland"
+
+		if noir then
+			for _, holder in ipairs({Lighting, workspace.CurrentCamera}) do
+				for _, item in ipairs(holder:GetChildren()) do
+					if item:IsA("ColorCorrectionEffect") and item ~= color and item.Enabled then
+						muted[item] = true
+						item.Enabled = false
+					end
+				end
+			end
+			color.Saturation, color.Contrast = -1, 0.42
+			color.TintColor = rgb(236, 236, 236)
+			color.Brightness += math.random(-15, 15) / 1000 -- old film flicker
+			bloom.Intensity = 0.3
+			sunRays.Intensity = 0
+		elseif next(muted) then
+			for item in pairs(muted) do item.Enabled = true end
+			table.clear(muted)
+		end
+
+		if gothic then -- faded, matte and hazy
+			color.Saturation, color.Contrast = -0.55, -0.12
+			color.TintColor = rgb(212, 212, 222)
+			color.Brightness = 0.02
+			bloom.Intensity = 0.9
+			atmosphere.Density, atmosphere.Haze = math.max(atmosphere.Density, 0.34), 2.2
+			atmosphere.Color, atmosphere.Decay = rgb(172, 166, 184), rgb(108, 112, 120)
+		elseif old then -- warm, soft memory
+			color.Saturation, color.Contrast = -0.18, -0.1
+			color.TintColor = rgb(255, 228, 198)
+			color.Brightness = 0.04
+			bloom.Intensity = 1
+			atmosphere.Haze = 2
+			atmosphere.Color = atmosphere.Color:Lerp(rgb(255, 206, 170), 0.6)
+			atmosphere.Decay = rgb(118, 160, 165)
+		elseif waste then
+			color.Saturation, color.Contrast = -0.3, 0.22
+			color.TintColor = rgb(255, 212, 156)
+			atmosphere.Density, atmosphere.Haze = 0.42, 2.8
+			atmosphere.Color, atmosphere.Decay = rgb(198, 152, 100), rgb(116, 82, 54)
+			clouds.Color = rgb(170, 130, 92)
+		end
+
+		local camera = workspace.CurrentCamera
+		dustPart.CFrame = CFrame.new(camera.CFrame.Position)
+		dust.Rate = waste and 70 or 0
+		veil.BackgroundTransparency = gothic and 0.9 or old and 0.95 or 1
+
+		local strength = noir and 0.65 or gothic and 0.4 or old and 0.35 or waste and 0.35 or 0
+		if strength ~= themeVignette then
+			themeVignette = strength
+			applyVignette()
+		end
+
+		if os.clock() < nextGrain then return end
+		nextGrain = os.clock() + 0.09
+		local size = camera.ViewportSize
+		for _, speck in ipairs(grain) do
+			speck.Visible = noir or gothic or old
+			speck.Position = UDim2.fromOffset(math.random(0, size.X), math.random(0, size.Y))
+			speck.BackgroundColor3 = math.random() > 0.5 and white or Color3.new(0, 0, 0)
+		end
+		for _, line in ipairs(scratches) do
+			line.Visible = noir and math.random() > 0.6
+			line.Position = UDim2.fromOffset(math.random(0, size.X), 0)
+		end
+	end
+end
+
+-- side tabs: each one shows its own rows of the menu
+local tabs = {
+	{"Shader", {{21, 99}}},
+	{"☀ Time", {{1, 2}, {7, 8}}},
+	{"☁ Weather", {{3, 4}, {9, 10}, {16, 17}}},
+	{"◐ Themes", {{5, 6}}},
+	{"Extras", {{0, 0}, {11, 15}, {18, 19}}},
+}
+local sidebar = make("Frame", gui, {AnchorPoint = Vector2.new(1, 0.5), Visible = false,
+	Position = UDim2.new(0.5, -116, 0.52, 0), Size = UDim2.fromOffset(96, 260),
+	BackgroundColor3 = rgb(14, 17, 28), BackgroundTransparency = 0.3})
+glass(sidebar, UDim.new(0, 18))
+make("UIListLayout", sidebar, {Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder,
+	HorizontalAlignment = Enum.HorizontalAlignment.Center, VerticalAlignment = Enum.VerticalAlignment.Center})
+
+local tabButtons = {}
+local function showTab(index)
+	for _, child in ipairs(panel:GetChildren()) do
+		if child:IsA("GuiObject") then
+			local visible = false
+			for _, range in ipairs(tabs[index][2]) do
+				if child.LayoutOrder >= range[1] and child.LayoutOrder <= range[2] then visible = true end
+			end
+			child.Visible = visible
+		end
+	end
+	panel.CanvasPosition = Vector2.zero
+	for i, tab in ipairs(tabButtons) do
+		tab.BackgroundColor3 = i == index and rgb(90, 140, 255) or Color3.new(1, 1, 1)
+		tab.BackgroundTransparency = i == index and 0.35 or 0.9
+	end
+end
+for i, tab in ipairs(tabs) do
+	tabButtons[i] = button(sidebar, tab[1], {LayoutOrder = i, Size = UDim2.fromOffset(84, 40), TextSize = 12})
+	tabButtons[i].Activated:Connect(function() showTab(i) end)
+end
+panel:GetPropertyChangedSignal("Visible"):Connect(function() sidebar.Visible = panel.Visible end)
+showTab(1)
+
+-- REFERENCE LOOKS: only active while High Graphics is ON
+local LOOKS = {
+	day = {density = 0.26, haze = 0.6, glare = 0.4, air = rgb(198, 214, 232), decay = rgb(120, 150, 196),
+		ambient = rgb(128, 140, 158), brightness = 3, tint = rgb(255, 253, 248), sat = 0.04, con = 0.04,
+		bloom = 0.25, rays = 0.22, cover = 0.62, cloudDensity = 0.72, cloud = rgb(255, 255, 255),
+		leaf = {rgb(72, 148, 42), rgb(92, 166, 48)}, ground = rgb(84, 148, 46)},
+	golden = {density = 0.3, haze = 1.6, glare = 1.2, air = rgb(255, 188, 112), decay = rgb(138, 118, 205),
+		ambient = rgb(176, 138, 128), brightness = 2.6, tint = rgb(255, 230, 196), sat = 0.08, con = 0.06,
+		bloom = 0.8, rays = 0.32, cover = 0.35, cloudDensity = 0.4, cloud = rgb(255, 214, 170),
+		leaf = {rgb(150, 138, 40), rgb(184, 142, 36), rgb(108, 128, 42)}, ground = rgb(118, 122, 42)},
+	rain = {density = 0.44, haze = 2.3, glare = 0, air = rgb(164, 192, 180), decay = rgb(92, 120, 110),
+		ambient = rgb(112, 132, 126), brightness = 1.5, tint = rgb(226, 244, 236), sat = 0.06, con = 0.1,
+		bloom = 0.3, rays = 0, cover = 1, cloudDensity = 0.75, cloud = rgb(150, 162, 168),
+		leaf = {rgb(44, 102, 52), rgb(60, 124, 60)}, ground = rgb(50, 104, 52)},
+	snow = {density = 0.46, haze = 2.6, glare = 0, air = rgb(214, 222, 232), decay = rgb(186, 198, 214),
+		ambient = rgb(168, 176, 190), brightness = 1.8, tint = rgb(232, 240, 255), sat = -0.35, con = 0.02,
+		bloom = 0.35, rays = 0, cover = 1, cloudDensity = 0.55, cloud = rgb(218, 224, 232),
+		leaf = {rgb(232, 238, 248), rgb(206, 214, 226)}, ground = rgb(230, 236, 246)},
+	autumn = {density = 0.38, haze = 2, glare = 0.3, air = rgb(255, 196, 148), decay = rgb(190, 120, 90),
+		ambient = rgb(150, 110, 92), brightness = 2.3, tint = rgb(255, 226, 196), sat = 0.28, con = 0.14,
+		bloom = 0.45, rays = 0.15, cover = 0.6, cloudDensity = 0.45, cloud = rgb(255, 228, 208),
+		leaf = {rgb(196, 58, 28), rgb(226, 118, 26), rgb(236, 172, 38), rgb(160, 40, 30)},
+		ground = rgb(156, 86, 38)},
+}
+LOOKS.wasteland = {density = 0.42, haze = 2.8, glare = 0.4, air = rgb(198, 152, 100), decay = rgb(116, 82, 54),
+	ambient = rgb(140, 108, 80), brightness = 2.4, tint = rgb(255, 214, 160), sat = 0, con = 0.1,
+	bloom = 0.2, rays = 0.1, cover = 0.4, cloudDensity = 0.4, cloud = rgb(170, 130, 92),
+	leaf = {rgb(112, 82, 46), rgb(138, 104, 58), rgb(88, 66, 42)}, ground = rgb(150, 116, 74)}
+LOOKS.gothic = {density = 0.34, haze = 2.2, glare = 0, air = rgb(172, 166, 184), decay = rgb(108, 112, 120),
+	ambient = rgb(128, 126, 140), brightness = 1.6, tint = rgb(214, 212, 226), sat = 0, con = 0,
+	bloom = 0.5, rays = 0.1, cover = 0.9, cloudDensity = 0.5, cloud = rgb(178, 172, 188),
+	leaf = {rgb(70, 88, 70), rgb(86, 102, 82)}, ground = rgb(92, 104, 82)}
+local TERRAIN = {Enum.Material.Grass, Enum.Material.LeafyGrass, Enum.Material.Ground}
+local terrainColors = {}
+for _, material in ipairs(TERRAIN) do terrainColors[material] = workspace.Terrain:GetMaterialColor(material) end
+local flowers = make("Folder", workspace, {Name = "ShaderFlowers"})
+local look, sceneName = nil, nil
+local particleKey
+
+local function isGreen(part)
+	if not part:IsA("BasePart") or part:IsA("Terrain") or part.Transparency > 0.9 then return false end
+	local model = part:FindFirstAncestorOfClass("Model")
+	if model and model:FindFirstChildOfClass("Humanoid") then return false end
+	if part.Material == Enum.Material.Grass or part.Material == Enum.Material.LeafyGrass then return true end
+	local name, c = part.Name:lower(), part.Color
+	if name:find("leaf") or name:find("leaves") or name:find("bush") then return true end
+	return c.G > c.R * 1.08 and c.G > c.B * 1.08
+end
+
+local function restoreScene()
+	for part, old in pairs(greened) do
+		part.Material, part.Reflectance = old.material, old.reflectance
+		if part.Color == old.styled then part.Color = old.color end
+	end
+	table.clear(greened)
+	for material, value in pairs(terrainColors) do workspace.Terrain:SetMaterialColor(material, value) end
+	flowers:ClearAllChildren()
+end
+
+local function paintScene(center)
+	for _, part in ipairs(workspace:GetDescendants()) do
+		if isGreen(part) and ((part.Position - center) * Vector3.new(1, 0, 1)).Magnitude <= 1200 then
+			local old = {material = part.Material, color = part.Color, reflectance = part.Reflectance}
+			local size = part.Size
+			local flat = size.Y <= math.min(size.X, size.Z) and math.max(size.X, size.Z) > 16
+			local pick_ = (math.floor(part.Position.X) * 7 + math.floor(part.Position.Z) * 13) % #look.leaf + 1
+			part.Color = flat and look.ground or look.leaf[pick_]
+			if sceneName == "snow" then part.Material = Enum.Material.Snow end
+			if sceneName == "rain" then part.Reflectance = math.max(old.reflectance, 0.08) end
+			old.styled = part.Color
+			greened[part] = old
+		end
+	end
+	for material in pairs(terrainColors) do workspace.Terrain:SetMaterialColor(material, look.ground) end
+end
+
+-- flower beds on the grass around you, for the golden hour look
+local BLOOMS = {rgb(232, 62, 108), rgb(255, 196, 36), rgb(214, 40, 52), rgb(255, 130, 176), rgb(255, 222, 70)}
+local flowerCenter
+local function plantFlowers(root)
+	flowers:ClearAllChildren()
+	flowerCenter = root.Position
+	local skip = {flowers, rings}
+	for _, other in ipairs(Players:GetPlayers()) do
+		if other.Character then table.insert(skip, other.Character) end
+	end
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = skip
+	for _ = 1, 90 do -- clumps of up to four
+		local x = root.Position.X + math.random(-60, 60)
+		local z = root.Position.Z + math.random(-60, 60)
+		local bloomColor = BLOOMS[math.random(#BLOOMS)]
+		for _ = 1, 4 do
+			local from = Vector3.new(x + math.random(-15, 15) / 10, root.Position.Y + 30,
+				z + math.random(-15, 15) / 10)
+			local hit = workspace:Raycast(from, Vector3.new(0, -80, 0), params)
+			if hit and hit.Normal.Y > 0.9 and (greened[hit.Instance] or hit.Material == Enum.Material.Grass
+				or hit.Material == Enum.Material.LeafyGrass) then
+				local flower = make("Part", nil, {Shape = Enum.PartType.Ball, Anchored = true,
+					CanCollide = false, CanQuery = false, CanTouch = false, CastShadow = false,
+					Material = Enum.Material.SmoothPlastic, Color = bloomColor,
+					Size = Vector3.one * (0.35 + math.random() * 0.25),
+					Position = hit.Position + Vector3.new(0, 0.3, 0)})
+				flower.Parent = flowers
+			end
+		end
+	end
+end
+
+task.spawn(function()
+	while true do
+		local weather, name = pick.weather, nil
+		if highGraphics then
+			local hour = pick.time[2] or (workspace:GetServerTimeNow() / (DAY_MINUTES * 60) * 24) % 24
+			if pick.theme[1] == "Wasteland" or pick.theme[1] == "Gothic" then
+				name = pick.theme[1]:lower()
+			elseif weather[5] == "rain" then
+				name = "rain"
+			elseif weather[5] == "snow" then
+				name = "snow"
+			elseif weather[1] == "Autumn" then
+				name = "autumn"
+			elseif weather[1] ~= "Aurora" and weather[1] ~= "Meteor Shower" then
+				if (hour >= 5 and hour <= 7.5) or (hour >= 16.5 and hour <= 19.5) then
+					name = "golden"
+				elseif hour > 7.5 and hour < 16.5 then
+					name = "day"
+				end
+			end
+		end
+
+		local character = Players.LocalPlayer.Character
+		local root = character and character:FindFirstChild("HumanoidRootPart")
+		if root and name ~= sceneName then
+			dry() -- the floor loop restyles it again right after
+			mode = nil
+			restoreScene()
+			flowerCenter = nil
+			sceneName, look = name, name and LOOKS[name]
+			if look then paintScene(root.Position) end
+		end
+
+		-- heavier, longer rain streaks to match the photos
+		local key = weather[1] .. tostring(highGraphics) .. tostring(enhanced)
+		if key ~= particleKey then
+			particleKey = key
+			setParticles(weather)
+		else
+			key = nil
+		end
+		if key and highGraphics and weather[5] == "rain" then
+			emitter.Rate *= 1.8
+			emitter.Squash = NumberSequence.new(3)
+			emitter.Size = NumberSequence.new(0.3)
+		end
+
+		if root and sceneName == "golden"
+			and (not flowerCenter or (root.Position - flowerCenter).Magnitude > 30) then
+			plantFlowers(root)
+		end
+		task.wait(0.5)
+	end
+end)
+
 local nextFlash = 0
 
 while true do
@@ -631,16 +1484,51 @@ while true do
 		Lighting.OutdoorAmbient = rgb(60, 130, 110)
 	end
 	-- high graphics: deeper, sharper shade and richer light
-	Lighting.ShadowSoftness = highGraphics and 0.1 or softness
+	Lighting.ShadowSoftness = highGraphics and 0.02 or softness
 	if highGraphics then
 		Lighting.GlobalShadows = true
-		Lighting.EnvironmentDiffuseScale, Lighting.EnvironmentSpecularScale = 1, 1
-		Lighting.OutdoorAmbient = Lighting.OutdoorAmbient:Lerp(Color3.new(0, 0, 0), 0.4)
-		Lighting.Brightness *= 1.35
-		color.Contrast += 0.12
-		color.Saturation += t[2] > -1 and 0.08 or 0
+		-- less fill light means darker shadows
+		Lighting.EnvironmentDiffuseScale, Lighting.EnvironmentSpecularScale = 0.3, 1
+		Lighting.Ambient = rgb(20, 22, 30)
+		Lighting.OutdoorAmbient = Lighting.OutdoorAmbient:Lerp(Color3.new(0, 0, 0), 0.6)
+		Lighting.Brightness *= 1.7
+		color.Contrast += 0.06
+		color.Saturation += t[2] > -1 and 0.02 or 0
 		sunRays.Intensity = 0.15
 		bloom.Intensity += 0.2
+	end
+
+	-- reference look on top of the weather (High Graphics only)
+	atmosphere.Glare = look and look.glare or 0.2
+	if look then
+		atmosphere.Density, atmosphere.Haze = look.density, look.haze
+		atmosphere.Color, atmosphere.Decay = look.air, look.decay
+		clouds.Cover, clouds.Density, clouds.Color = look.cover, look.cloudDensity, look.cloud
+		Lighting.OutdoorAmbient, Lighting.Brightness = look.ambient, look.brightness
+		Lighting.EnvironmentDiffuseScale = 0.6
+		local base = color.TintColor
+		color.TintColor = base:Lerp(look.tint, 0.7)
+		color.Saturation += look.sat
+		color.Contrast += look.con - 0.1
+		bloom.Intensity += look.bloom
+		sunRays.Intensity = look.rays
+	end
+
+	-- thin out the haze so the shaped clouds stay visible
+	if cloudCover then
+		clouds.Cover = cloudCover
+		atmosphere.Density = math.min(atmosphere.Density, 0.18)
+		atmosphere.Haze = math.min(atmosphere.Haze, 0.6)
+	end
+
+	-- darker shade: less fill light, stronger sun
+	if highGraphics then
+		Lighting.GlobalShadows = true
+		if look then
+			Lighting.OutdoorAmbient = look.ambient:Lerp(Color3.new(0, 0, 0), 0.2)
+			Lighting.EnvironmentDiffuseScale = 0.4
+			Lighting.Brightness = look.brightness * 1.3
+		end
 	end
 
 	-- fog slider on top of whatever the weather set
@@ -657,6 +1545,18 @@ while true do
 	if w[1] == "Meteor Shower" and day < 0.5 and math.random() < 0.2 then
 		meteor(pos)
 	end
+
+	-- shader sliders sit on top of the time, weather and theme
+	color.Contrast += SHADER.contrast
+	color.Saturation += SHADER.saturation
+	local base, warm = color.TintColor, SHADER.warmth
+	color.TintColor = Color3.new(base.R * (1 - math.max(-warm, 0) * 0.22),
+		base.G * (1 - math.abs(warm) * 0.06), base.B * (1 - math.max(warm, 0) * 0.25))
+	bloom.Intensity += SHADER.bloom
+	sunRays.Intensity += SHADER.rays
+	dof.FarIntensity, dof.Enabled = SHADER.dof, SHADER.dof > 0.01
+
+	finishTheme(t[1], sunRays)
 
 	task.wait(0.1)
 end
